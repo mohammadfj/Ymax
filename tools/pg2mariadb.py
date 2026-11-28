@@ -38,6 +38,13 @@ def convert_table_body(line: str) -> str:
     # NOT NULL DEFERRABLE / INITIALLY IMMEDIATE
     line = re.sub(r"\bNOT NULL\s+DEFERRABLE\b", "NOT NULL", line, flags=re.I)
     line = re.sub(r"\bINITIALLY\s+IMMEDIATE\b", "", line, flags=re.I)
+    # MariaDB 5.5 doesn't allow DEFAULT CURRENT_TIMESTAMP on DATETIME — strip it
+    line = re.sub(r"\bDEFAULT\s+CURRENT_TIMESTAMP\b", "", line, flags=re.I)
+    # PG boolean literals -> MariaDB numeric defaults
+    line = re.sub(r"\bDEFAULT\s+true\b", "DEFAULT 1", line, flags=re.I)
+    line = re.sub(r"\bDEFAULT\s+false\b", "DEFAULT 0", line, flags=re.I)
+    # backtick reserved-word column identifiers (e.g. features.key)
+    line = re.sub(r"(?m)^(\s*)key(\s)", r"\1`key`\2", line)
     # remove nextval() defaults (replaced by AUTO_INCREMENT on PK col)
     line = re.sub(r"\bDEFAULT\s+nextval\([^)]*\)", "", line, flags=re.I)
     return line
@@ -92,8 +99,15 @@ def main():
             i += 1
             continue
 
-        # --- skip PG-specific DDL ---
-        if re.match(r"^(ALTER FUNCTION|CREATE TRIGGER|CREATE EXTENSION|ALTER TABLE \S+ OWNER TO|ALTER SEQUENCE|CREATE SEQUENCE|ALTER DATABASE|CREATE OR REPLACE FUNCTION|ALTER TABLE \S+ ENABLE TRIGGER)\b", s, re.I):
+        # --- skip PG-specific DDL (single-line) ---
+        if re.match(r"^(ALTER FUNCTION|CREATE TRIGGER|CREATE EXTENSION|ALTER TABLE \S+ OWNER TO|ALTER SEQUENCE|ALTER DATABASE|CREATE OR REPLACE FUNCTION|ALTER TABLE \S+ ENABLE TRIGGER)\b", s, re.I):
+            i += 1
+            continue
+        # --- skip CREATE SEQUENCE multi-line block ---
+        if re.match(r"^\s*CREATE\s+SEQUENCE\b", s, re.I):
+            while i < n and not s.rstrip().endswith(";"):
+                i += 1
+                s = lines[i].strip()
             i += 1
             continue
 
@@ -103,6 +117,10 @@ def main():
 
         # --- ALTER COLUMN SET DEFAULT nextval: drop ---
         if "SET DEFAULT nextval" in s:
+            i += 1
+            continue
+        # --- strip PG COMMENT ON ... lines ---
+        if re.match(r"^(COMMENT ON|ALTER TABLE \S+ (ADD COLUMN|DROP COLUMN|RENAME COLUMN))\b", s, re.I):
             i += 1
             continue
 
@@ -125,15 +143,18 @@ def main():
                 else:
                     body.append(convert_table_body(l))
                 j += 1
-            # patch AUTO_INCREMENT on seq-owned PK columns
+            # patch AUTO_INCREMENT + inline PRIMARY KEY on seq-owned PK columns
             patched = []
             if tbl in seq_pk_cols:
+                cols = seq_pk_cols[tbl]
                 patched = []
                 for bl in body:
                     cs = bl.strip()
-                    m2 = re.match(rf"^(\s*)({'|'.join(re.escape(c) for c in seq_pk_cols[tbl])})(\s+\w+(?:\(\d+\))?)(\s+NOT NULL)(\s*,?\s*)$", cs, re.I)
+                    m2 = re.match(rf"^(\s*)({'|'.join(re.escape(c) for c in cols)})(\s+\w+(?:\(\d+\))?)(\s+NOT NULL)(\s*,?\s*)$", cs, re.I)
                     if m2:
-                        patched.append(f"{m2.group(1)}{m2.group(2)}{m2.group(3)}{m2.group(4)} AUTO_INCREMENT{m2.group(5)}\n")
+                        patched.append(
+                            f"{m2.group(1)}{m2.group(2)}{m2.group(3)}{m2.group(4)} PRIMARY KEY AUTO_INCREMENT{m2.group(5)}\n"
+                        )
                     else:
                         patched.append(bl)
                 out.extend(patched)
@@ -146,8 +167,7 @@ def main():
         # --- CREATE INDEX: strip USING btree, schema qualifier ---
         mi = re.match(r"^\s*CREATE\s+(UNIQUE\s+)?INDEX\s+(\S+)\s+ON\s+", s, re.I)
         if mi:
-            rest = s[mi.start(2):]
-            rest = re.sub(r"\s*USING\s+(btree|hash|gin|gist|spgist)\b", "", rest, flags=re.I)
+            rest = re.sub(r"\s*USING\s+(btree|hash|gin|gist|spgist)\b", "", s, flags=re.I)
             out.append(convert_generic(rest + "\n"))
             i += 1
             continue
@@ -158,6 +178,30 @@ def main():
 
     result = "".join(out)
     result = re.sub(r"\bUSING\s+btree\b", "", result, flags=re.I)
+    # Strip two-line ALTER TABLE ... ADD CONSTRAINT ... PRIMARY KEY blocks for seq tables
+    # (PK column is inlined inline during CREATE TABLE for MariaDB 5.5 AUTO_INCREMENT).
+    for tbl in seq_pk_cols:
+        result = re.sub(
+            r"^\s*ALTER TABLE\s+(?:ONLY\s+)?(?:\w+\.)?%s\s+ADD CONSTRAINT\s+\S+\s+PRIMARY KEY\s*\([^)]*\);\s*\n" % tbl,
+            "", result, flags=re.I | re.M
+        )
+    # Backtick MariaDB reserved-word identifiers used as column names in constraints
+    result = re.sub(r"\bkey(?=\s*\))", "`key`", result, flags=re.I)
+    # MariaDB has no `ALTER TABLE ONLY` syntax — strip the ONLY keyword
+    result = re.sub(r"ALTER TABLE ONLY ", "ALTER TABLE ", result, flags=re.I)
+    # MariaDB 5.5 utf8mb4 max key length is 767 bytes (191 chars × 4)
+    # Add prefix index to single-column UNIQUE constraints
+    result = re.sub(
+        r"UNIQUE\s*\((\w+)\)",
+        r"UNIQUE (\1(191))",
+        result,
+        flags=re.I
+    )
+    # drop PG-specific SET system-variable lines and headers
+    result = re.sub(r"^SET (statement_timeout|lock_timeout|idle_in_transaction_session_timeout|client_encoding|standard_conforming_strings|search_path|check_function_bodies|xmloption|client_min_messages|row_security|default_tablespace|default_table_access_method|OIDS|transaction_isolation|transaction_deferrable|extra_float_digits|timezone|client_min_messages) = .*?;\n",
+                    "", result, flags=re.I | re.M)
+    result = re.sub(r"^SELECT pg_catalog\.set_config\([^)]*\);\n", "", result, flags=re.I | re.M)
+    result = re.sub(r"^-- Dumped (from|by) .*\n", "", result, flags=re.M)
 
     with open(outfile, "w", encoding="utf-8") as f:
         f.write(f"-- Generated by pg2mariadb.py from: {infile}\n")
