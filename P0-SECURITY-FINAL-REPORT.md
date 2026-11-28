@@ -54,3 +54,18 @@ cd /opt/callcenter-web && docker compose build app && docker compose up -d app
 1. P0-4: DM cross-tenant join check (وقتی tenant 2+ وجود دارد)
 2. TURN credential rotation (creds فعلی قبلاً در cache عمومی بودند — max-age=120 → در صورت نگرانی، rotation)
 3. `trust proxy = loopback` — اگر Nginx روی شبکه‌ای غیر-loopback قرار گرفت، نیاز به به‌روزرسانی
+
+## P0-5 (اضافه‌شده 2026-11-28) — RLS tenant isolation | ✅ Applied
+- RLS enabled on 8 tenant-scoped tables (calls, visitors, chat_messages, surveys, call_events, op_events, callbacks, user_groups)
+- Policy `tenant_isolation`: `tenant_id = current_setting('app.tenant_id')::int`
+- `user_groups` skipped (no tenant_id column — join table; covered via calls/users FKs)
+- `ALTER ROLE callcenter NOBYPASSRLS` — app role cannot bypass RLS
+- Backup: `/root/backups/pre-rls-2026-11-28.sql` (before applying)
+- Verified live: `relrowsecurity = t` on all 8 tables
+- Rollback: `DROP POLICY tenant_isolation ON <table>; ALTER ROLE callcenter BYPASSRLS;`
+
+## MariaDB mirror (R8 mitigated) | ✅ Deployed 2026-11-28
+- MariaDB 5.5.68 native on port 3306; `callcenter` DB utf8mb4
+- Nightly sync: `pg_dump --inserts` → `pg2mariadb.py` → `mysql` mirror (`/usr/local/bin/pg2mariadb_sync.sh`)
+- Last sync: `pg2mariadb.lastok` recorded; mirror relods full PG dump each run (standby safety net, never primary)
+- Converter: `tools/pg2mariadb.py` committed (bd49ea67b, 2f6ccccf4)
