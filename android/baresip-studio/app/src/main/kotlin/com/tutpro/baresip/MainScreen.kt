@@ -2458,7 +2458,12 @@ private fun makeCall(ctx: Context, viewModel: ViewModel, uriText: String,
                      dialerState: ViewModel.DialerState, onHoldCallp: Long = 0L) {
     val aor = viewModel.selectedAor.value
     val ua = UserAgent.ofAor(aor) ?: return
-    val peerUri = if (Utils.isTelNumber(uriText))
+    // Plain numbers (internal extensions like 1001) must dial against the account's own
+    // SIP domain:port — the tel:/telToSip detour builds a URI without the PBX port and
+    // the INVITE never reaches the lab. Only mobile accounts keep the tel: path.
+    val peerUri = if (Utils.isTelNumber(uriText) && !ua.account.isMobile)
+        Utils.uriComplete(uriText, aor)
+    else if (Utils.isTelNumber(uriText))
         "tel:$uriText"
     else
         uriText

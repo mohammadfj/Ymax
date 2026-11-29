@@ -12,6 +12,7 @@ import android.webkit.SslErrorHandler
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.Button
+import androidx.core.content.ContextCompat
 import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.TextView
@@ -161,6 +162,9 @@ class YmaxAuthActivity : Activity() {
     private fun enterApp() {
         if (handedOff) return
         handedOff = true
+        // v0.2: start the SIP service immediately after login so registration begins
+        // right away (previously it only started after an app restart).
+        ContextCompat.startForegroundService(this, Intent(this, BaresipService::class.java))
         startActivity(Intent(this, MainActivity::class.java))
         finish()
     }
