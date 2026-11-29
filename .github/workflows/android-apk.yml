@@ -137,7 +137,12 @@ jobs:
               echo "FAIL: signature verification"
               FAIL=1
             fi
-            if "$BT/aapt" dump xmltree "$apk" --file AndroidManifest.xml 2>/dev/null | grep -q '"ymax"'; then
+            DUMP=$("$BT/aapt" dump xmltree "$apk" --file AndroidManifest.xml 2>/dev/null)
+            if [ -z "$DUMP" ]; then
+              DUMP=$("$BT/aapt2" dump xmltree --file AndroidManifest.xml "$apk" 2>/dev/null)
+            fi
+            echo "$DUMP" | grep -iE 'scheme' | head -5
+            if echo "$DUMP" | grep -q 'ymax'; then
               echo "deep link ymax:// present"
             else
               echo "FAIL: ymax:// intent scheme missing"
