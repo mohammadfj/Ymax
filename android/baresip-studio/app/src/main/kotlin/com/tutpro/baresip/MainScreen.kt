@@ -68,6 +68,8 @@ import androidx.compose.material.icons.filled.AddIcCall
 import androidx.compose.material.icons.filled.Call
 import androidx.compose.material.icons.filled.CallEnd
 import androidx.compose.material.icons.filled.Dialpad
+import androidx.compose.material.icons.filled.Clear
+import androidx.compose.material.icons.filled.ManageAccounts
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
@@ -173,6 +175,8 @@ import androidx.lifecycle.viewModelScope
 import androidx.navigation.NavController
 import androidx.navigation.NavGraphBuilder
 import androidx.navigation.compose.composable
+import androidx.navigation.compose.currentBackStackEntryAsState
+import androidx.navigation.NavGraph.Companion.findStartDestination
 import coil.compose.AsyncImage
 import com.tutpro.baresip.BaresipService.Companion.circleGreen
 import com.tutpro.baresip.BaresipService.Companion.colorblind
@@ -526,7 +530,6 @@ private fun MainScreen(
                 onQuitClick = onQuitClick
             )
         },
-        bottomBar = { BottomBar(ctx, viewModel, navController) },
         content = { contentPadding -> MainContent(navController, viewModel, contentPadding) }
     )
 }
@@ -3344,6 +3347,202 @@ private class DtmfVisualTransformation(
             }
         }
         return TransformedText(annotatedString, OffsetMapping.Identity)
+    }
+}
+
+// ---------- Ymax v0.2: global bottom bar (always visible, route-driven) + keypad screen ----------
+
+@Composable
+internal fun YmaxBottomBar(ctx: Context, viewModel: ViewModel, navController: NavController) {
+
+    val aor by viewModel.selectedAor.collectAsState()
+    val accountUpdate by viewModel.accountUpdate.collectAsState()
+    val navBackStackEntry by navController.currentBackStackEntryAsState()
+    val currentRoute = navBackStackEntry?.destination?.route
+    val hasUnreadMessages = aor.isNotEmpty() && (Account.ofAor(aor)?.unreadMessages == true)
+    val hasMissedCalls = aor.isNotEmpty() && (Account.ofAor(aor)?.missedCalls == true)
+
+    val iconSize = 36.dp
+
+    fun navigateTo(route: String) {
+        navController.navigate(route) {
+            popUpTo(navController.graph.findStartDestination().id) { saveState = true }
+            launchSingleTop = true
+            restoreState = true
+        }
+    }
+
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .navigationBarsPadding()
+            .padding(start = 32.dp, end = 32.dp, bottom = 12.dp)
+            .shadow(12.dp, RoundedCornerShape(32.dp))
+            .background(MaterialTheme.colorScheme.surfaceVariant, shape = RoundedCornerShape(32.dp))
+            .height(64.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp),
+            horizontalArrangement = Arrangement.SpaceEvenly,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            DockedToolbarItem(
+                onClick = {
+                    if (checkLockedAndToast(ctx)) return@DockedToolbarItem
+                    navigateTo("accounts")
+                },
+                icon = Icons.Filled.ManageAccounts,
+                contentDescription = "اکانت‌ها",
+                iconSize = iconSize,
+                label = "اکانت‌ها",
+                tint = if (currentRoute == "accounts") MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.secondary
+            )
+
+            DockedToolbarItem(
+                onClick = {
+                    if (checkLockedAndToast(ctx)) return@DockedToolbarItem
+                    navigateTo("contacts")
+                },
+                icon = Icons.Filled.Person,
+                contentDescription = "مخاطبین",
+                iconSize = iconSize,
+                label = "مخاطبین",
+                tint = if (currentRoute == "contacts") MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.secondary
+            )
+
+            DockedToolbarItem(
+                enabled = aor.isNotEmpty(),
+                onClick = {
+                    if (checkLockedAndToast(ctx)) return@DockedToolbarItem
+                    navigateTo("chats/$aor")
+                },
+                icon = Icons.AutoMirrored.Filled.Chat,
+                contentDescription = "چت",
+                iconSize = iconSize,
+                label = "چت",
+                tint = when {
+                    hasUnreadMessages -> MaterialTheme.colorScheme.error
+                    currentRoute == "chats/{aor}" -> MaterialTheme.colorScheme.primary
+                    else -> MaterialTheme.colorScheme.secondary
+                }
+            )
+
+            DockedToolbarItem(
+                enabled = aor.isNotEmpty(),
+                onClick = {
+                    if (checkLockedAndToast(ctx)) return@DockedToolbarItem
+                    navigateTo("calls/$aor")
+                },
+                icon = Icons.Filled.History,
+                contentDescription = "تاریخچه",
+                iconSize = iconSize,
+                label = "تاریخچه",
+                tint = when {
+                    hasMissedCalls -> MaterialTheme.colorScheme.error
+                    currentRoute == "calls/{aor}" -> MaterialTheme.colorScheme.primary
+                    else -> MaterialTheme.colorScheme.secondary
+                }
+            )
+
+            DockedToolbarItem(
+                onClick = {
+                    if (checkLockedAndToast(ctx)) return@DockedToolbarItem
+                    navigateTo("keypad")
+                },
+                icon = Icons.Filled.Dialpad,
+                contentDescription = "صفحه‌کلید",
+                iconSize = iconSize,
+                label = "صفحه‌کلید",
+                tint = if (currentRoute == "keypad") MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.secondary
+            )
+        }
+    }
+}
+
+// صفحه شماره‌گیری: باکس قابل تایپ + دیال‌پد + دکمه تماس + فهرست داخلی‌ها
+@Composable
+internal fun KeypadScreen(viewModel: ViewModel) {
+    val ctx = LocalContext.current
+    val dialerState = viewModel.dialerState
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .imePadding()
+            .verticalScroll(rememberScrollState())
+            .padding(bottom = 24.dp),
+        verticalArrangement = Arrangement.Top,
+        horizontalAlignment = Alignment.CenterHorizontally
+    ) {
+        Text(
+            text = "شماره‌گیری داخلی",
+            modifier = Modifier.padding(top = 12.dp, bottom = 4.dp),
+            style = MaterialTheme.typography.titleMedium
+        )
+        OutlinedTextField(
+            value = dialerState.callUri.value,
+            onValueChange = { input ->
+                dialerState.callUri.value = input
+                dialerState.showCallButton.value = input.isNotEmpty()
+                dialerState.showSuggestions.value = input.length > 1
+            },
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
+            singleLine = true,
+            placeholder = { Text("مثلاً: 1001") },
+            textStyle = LocalTextStyle.current.copy(fontSize = 18.sp),
+            trailingIcon = {
+                if (dialerState.callUri.value.isNotEmpty())
+                    IconButton(onClick = { dialerState.callUri.value = "" }) {
+                        Icon(Icons.Filled.Clear, contentDescription = "پاک کردن")
+                    }
+            }
+        )
+        if (dialerState.callUri.value.isNotEmpty()) {
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                modifier = Modifier.padding(vertical = 4.dp)
+            ) {
+                IconButton(
+                    modifier = Modifier.size(56.dp),
+                    enabled = dialerState.callButtonsEnabled.value,
+                    onClick = {
+                        dialerState.showSuggestions.value = false
+                        callClick(ctx, viewModel, dialerState)
+                    }
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.Call,
+                        modifier = Modifier.size(44.dp),
+                        tint = colorResource(
+                            if (dialerState.callButtonsEnabled.value) R.color.colorTrafficGreen
+                            else R.color.colorTrafficYellow
+                        ),
+                        contentDescription = "تماس"
+                    )
+                }
+                Text(
+                    text = "تماس",
+                    fontSize = 11.sp,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+            }
+        }
+        YmaxDialpad(
+            onDigit = { digit -> dialerState.callUri.value += digit },
+            onBackspace = {
+                if (dialerState.callUri.value.isNotEmpty())
+                    dialerState.callUri.value = dialerState.callUri.value.dropLast(1)
+            },
+            modifier = Modifier.padding(top = 4.dp)
+        )
+        YmaxExtensionDirectory(
+            onCall = { ext ->
+                dialerState.callUri.value = ext
+                callClick(ctx, viewModel, dialerState)
+            },
+            modifier = Modifier.padding(top = 8.dp)
+        )
     }
 }
 

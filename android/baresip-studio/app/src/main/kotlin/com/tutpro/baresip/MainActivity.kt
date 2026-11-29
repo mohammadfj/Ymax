@@ -29,6 +29,11 @@ import androidx.activity.result.ActivityResultLauncher
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.padding
+import androidx.compose.material3.Scaffold
+import androidx.compose.ui.Modifier
+import androidx.navigation.compose.composable
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.Observer
 import androidx.navigation.NavHostController
@@ -273,7 +278,10 @@ class MainActivity : ComponentActivity() {
                     }
                 }
 
-                NavHost(navController, startDestination = "main") {
+                Scaffold(
+                    bottomBar = { YmaxBottomBar(this@MainActivity, viewModel, navController) }
+                ) { innerPadding ->
+                NavHost(navController, startDestination = "main", modifier = Modifier.padding(innerPadding)) {
                     mainScreenRoute(
                         navController = navController,
                         viewModel = viewModel,
@@ -298,6 +306,8 @@ class MainActivity : ComponentActivity() {
                     blockingScreenRoute(navController)
                     chatsScreenRoute(navController)
                     chatScreenRoute(navController, viewModel)
+                    composable("keypad") { KeypadScreen(viewModel) }
+                }
                 }
             }
         }
