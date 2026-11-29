@@ -137,11 +137,13 @@ jobs:
               echo "FAIL: signature verification"
               FAIL=1
             fi
-            DUMP=$("$BT/aapt" dump xmltree "$apk" --file AndroidManifest.xml 2>/dev/null)
+            # aapt1 uses a positional asset path; --file is an aapt2 flag. The `|| true`
+            # guards against `bash -e` aborting on a dump tool that errors out.
+            DUMP=$("$BT/aapt" dump xmltree "$apk" AndroidManifest.xml 2>/dev/null || true)
             if [ -z "$DUMP" ]; then
-              DUMP=$("$BT/aapt2" dump xmltree --file AndroidManifest.xml "$apk" 2>/dev/null)
+              DUMP=$("$BT/aapt2" dump xmltree "$apk" --file AndroidManifest.xml 2>/dev/null || true)
             fi
-            echo "$DUMP" | grep -iE 'scheme' | head -5
+            echo "$DUMP" | grep -iE 'scheme' | head -5 || true
             if echo "$DUMP" | grep -q 'ymax'; then
               echo "deep link ymax:// present"
             else
