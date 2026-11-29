@@ -3490,7 +3490,6 @@ internal fun KeypadScreen(viewModel: ViewModel) {
             modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
             singleLine = true,
             placeholder = { Text("مثلاً: 1001") },
-            textStyle = LocalTextStyle.current.copy(fontSize = 18.sp),
             trailingIcon = {
                 if (dialerState.callUri.value.isNotEmpty())
                     IconButton(onClick = { dialerState.callUri.value = "" }) {
