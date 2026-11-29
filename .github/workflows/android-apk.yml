@@ -65,6 +65,17 @@ jobs:
             echo "no keystore secret - release will be unsigned"
           fi
 
+      - name: Compute app version from tag
+        run: |
+          if [[ "${GITHUB_REF_NAME}" =~ ^v[0-9] ]]; then
+            echo "APP_VERSION_NAME=${GITHUB_REF_NAME#v}" >> "$GITHUB_ENV"
+          else
+            echo "APP_VERSION_NAME=94.1.13-dev" >> "$GITHUB_ENV"
+          fi
+          # 10000 + per-workflow run number: monotonic and always above the
+          # legacy upstream versionCode (590) so update-installs never downgrade.
+          echo "APP_VERSION_CODE=$((10000 + ${{ github.run_number }}))" >> "$GITHUB_ENV"
+
       - name: Build APKs (debug + release)
         env:
           ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
@@ -72,7 +83,7 @@ jobs:
           ANDROID_KEYSTORE_KEY_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_KEY_PASSWORD }}
         run: |
           cd android/baresip-studio
-          gradle assembleDebug assembleRelease --no-daemon
+          gradle -PymaxVersionName="$APP_VERSION_NAME" -PymaxVersionCode="$APP_VERSION_CODE" assembleDebug assembleRelease --no-daemon
 
       - name: Verify APKs
         run: |
@@ -90,8 +101,53 @@ jobs:
           name: ymax-android-apks
           path: android/baresip-studio/app/build/outputs/apk/**/*.apk
 
-  smoke:
+  verify:
+    name: Verify release identity (blocking)
     needs: apk
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: ymax-android-apks
+          path: apks
+
+      # Deterministic release gate: versionName must equal the git tag, both APKs
+      # must pass signature verification, and the ymax:// deep-link scheme must be
+      # present in the manifest. A red here blocks the release.
+      - name: versionName vs tag + signature + deep link
+        run: |
+          if [[ "${GITHUB_REF_NAME}" =~ ^v[0-9] ]]; then
+            EXPECT="${GITHUB_REF_NAME#v}"
+          else
+            EXPECT=""
+          fi
+          BT=$(ls -d "$ANDROID_HOME"/build-tools/* | sort | tail -1)
+          FAIL=0
+          for apk in $(find apks -name '*.apk'); do
+            echo "=== $apk"
+            BADGE=$("$BT/aapt" dump badging "$apk" | grep -E '^package:')
+            echo "$BADGE"
+            VN=$(echo "$BADGE" | grep -oE "versionName='[^']+'" | cut -d"'" -f2)
+            if [ -n "$EXPECT" ] && [ "$VN" != "$EXPECT" ]; then
+              echo "FAIL: versionName '$VN' != tag '$EXPECT'"
+              FAIL=1
+            fi
+            if ! "$BT/apksigner" verify "$apk" >/dev/null 2>&1; then
+              echo "FAIL: signature verification"
+              FAIL=1
+            fi
+            if "$BT/aapt" dump xmltree "$apk" --file AndroidManifest.xml 2>/dev/null | grep -q '"ymax"'; then
+              echo "deep link ymax:// present"
+            else
+              echo "FAIL: ymax:// intent scheme missing"
+              FAIL=1
+            fi
+          done
+          exit $FAIL
+
+  smoke:
+    needs: [apk, verify]
     runs-on: ubuntu-latest
     timeout-minutes: 75
     continue-on-error: true

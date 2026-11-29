@@ -6,6 +6,12 @@ plugins {
     id("com.android.application")
 }
 
+// Release identity: CI passes -PymaxVersionName/-PymaxVersionCode from the git tag
+// (see .github/workflows/android-apk.yml). Local builds without these properties
+// keep the legacy upstream values, which are NOT release-identifiable.
+val ymaxVersionName = (project.findProperty("ymaxVersionName") as String?) ?: "94.1.13"
+val ymaxVersionCode = (project.findProperty("ymaxVersionCode") as String?)?.toIntOrNull() ?: 590
+
 configure<ApplicationExtension> {
     compileSdk = 37
     ndkVersion = "30.0.16248370"
@@ -13,8 +19,8 @@ configure<ApplicationExtension> {
         applicationId = "com.tutpro.baresip"
         minSdk = 28
         targetSdk = 36
-        versionCode = 590
-        versionName = "94.1.13"
+        versionCode = ymaxVersionCode
+        versionName = ymaxVersionName
         @Suppress("UnstableApiUsage")
         externalNativeBuild {
             cmake {
