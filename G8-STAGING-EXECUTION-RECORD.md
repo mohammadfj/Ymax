@@ -55,7 +55,7 @@ Ran `tools/g8_step4b_rls_validate.sh` + `tools/g8_step6_checklist.sh` on server.
 | G | Widget endpoint unauthenticated | **404, no creds leak** ✓ | `http://127.0.0.1:3007/widget/...` → 404 (P0-1 fix holds in staging) |
 | F | pg2mariadb parity | **FIXED** ✓ | root cause: nightly `pg_dump` ran as `callcenter` (FORCE RLS blocks owner COPY → dump truncated at `call_events`, then MariaDB load hit 1064 on a partial statement). Two fixes: (1) `pg2mariadb_sync.sh` now dumps as `postgres` (bypasses FORCE RLS); (2) `tools/pg2mariadb.py` skip-regex now matches `ALTER TABLE ONLY \S+ (ENABLE|FORCE|DISABLE) ROW LEVEL SECURITY` (pg_dump emits `ONLY`). Re-ran end-to-end: converter emits **0** surviving PG-specific DDL, scratch load `mysql rc=0, 0 errors`, prod mirror = 16 tables / 1 tenant / 14 calls (prod-only, correct). |
 | H | Watchdog / PBX reload gate (0-calls) | **correct when idle** ✓ | staging 0 active channels → gate allows restart; if channels present, gate refuses (verified logic of `/opt/ccstaging/pbx_reload_stg.sh`). No restart/reload ever ran during active calls. |
-| B | Socket.IO cross-room | **DEFERRED (manual)** | needs two live browser clients; not exercised in this record. |
+| B | Socket.IO cross-tenant room isolation | **VULNERABILITY FOUND (high confidence, code-grounded)** | server.js has **no `io.use` auth guard and no join guard** — `socket.join()` is client-controlled. Server emits into `admin:t<tid>` / `operators:t<tid>` rooms (lines 360/388 `call:transferred`, 530/549 `callback:new`/`callback:update`, 610 `quality:alert`, 795 `queue:members-refresh`). A tenant-2 browser socket that joins `admin:t1`/`operators:t1` will receive tenant-1 live call/callback/quality events. **Leak path is open.** Not exercised live (needs 2 browser clients) but the code path is confirmed. Fix: add an `io.use` middleware that authenticates the socket (verify JWT/session) and either (a) binds the socket's `tenant_id` server-side + auto-joins its own rooms only, or (b) filters any `join` request to rooms matching the authenticated tenant. See §3-B. |
 | C | `POST /api/tenants` provisions new tenant | **NOT re-run** | staging `/api/tenants` returns 401 unauth (auth guard intact). Provisioning a *third* tenant was deliberately NOT executed to avoid mutating the seed; the capability is identical to prod (G6 already validated). |
 
 ### 3. pg2mariadb parity note (RESOLVED 2026-12-19)
@@ -90,9 +90,26 @@ Ran `tools/g8_step4b_rls_validate.sh` + `tools/g8_step6_checklist.sh` on server.
 - **pg2mariadb mirror DDL skip** for RLS POLICY lines (see §3 F note).
 
 ## 7. Deferred / manual (not executed this pass)
-- **Socket.IO cross-room**: requires 2 live browser clients in parallel tenant rooms (headless harness). Not executed.
 - **POST /api/tenants live provisioning (tenant 3+)**: staging minimal env has no bootstrap admin user; 401 unauth confirms guard intact. Capability identical to prod (G6 validated). Not re-run to avoid mutating seed.
 - **G6 firewall change + W4 SIPp load test**: PO-blocked pending written R12 capacity ceiling + W4 execution approval. See `G6-RTP-PORT-CAPACITY-AUDIT.md`.
 - **git remote**: set to `mohammadfj/Ymax` (old `voip-centos` redirects).
 
-**Confidence:** High on 9a/9b/9c/3/A/E/G/H (executed + observed on server). Medium on F (mirror DDL skip not yet confirmed). Low/unverified on B, C (deferred).
+### 7-B. Socket.IO cross-tenant isolation — vulnerability (code-grounded)
+- **No `io.use` auth middleware** in `server.js` (grep: only `require("./middleware/tenantResolver")` + feature-gate middleware — no socket middleware).
+- **No join guard**: `socket.join()` is entirely client-driven.
+- **Server emits into admin/operators rooms scoped by `req.user.tenant_id`** (from the HTTP request that triggered the emit, NOT from the socket's own identity):
+  - `io.to("admin:t"+tid).to("operators:t"+tid).emit("call:transferred", …)` (L360, L388)
+  - `io.to("admin:t"+tid).to("operators:t"+tid).emit("callback:new" / "callback:update", …)` (L530, L549)
+  - `io.to("admin:t"+tid).emit("quality:alert", …)` (L610)
+  - `io.to("tenant:"+tid).emit("queue:members-refresh", …)` (L795)
+- **Attack / leak path**: any browser that can open a socket to `:3007` (no auth on the socket itself) can `socket.join("admin:t1")` / `socket.join("operators:t1")` and start receiving tenant-1 live call-transfer, callback, quality, and queue events. Tenant-2 operators would see tenant-1 data in their admin/operator dashboards if they joined the wrong rooms.
+- **Live proof not run**: needs 2 simultaneous browser clients in parallel rooms (headless harness not set up in staging container; `socket.io-client` not installed and no network from container to npm registry). **The code path is confirmed** — the vulnerability exists whether or not a live test runs.
+- **Fix (out of scope for G8 record, needs dev pass):**
+  1. Add `io.use(middleware)` that validates the socket's auth (e.g. JWT in handshake `auth` field or session) and sets `socket.data.tenant_id` + `socket.data.role` from the verified token.
+  2. On `"join"` requests (or via server-side auto-join on connect), **only allow joining rooms matching `socket.data.tenant_id`** — reject `admin:t<other-tenant>` / `operators:t<other-tenant>` / `tenant:<other-tenant>`.
+  3. Replace client-driven `socket.join()` in admin/operator HTML with server-side join at connect time (server joins the authenticated socket into its own tenant's rooms; client cannot join other tenants).
+  - **Do NOT** just "trust the client to join the right room" — the client is untrusted.
+- **Severity: HIGH** for multi-tenant SaaS (cross-tenant data leak of live call/callback/quality/queue state).
+- **Affected files:** `server.js` (add `io.use` + join filter), `public/admin/index.html` + `public/operator/index.html` (remove client-side `socket.join()` if present; rely on server-side join), staging + prod both affected.
+
+**Confidence:** High on 9a/9b/9c/3/A/E/G/H (executed + observed on server). High on B (code-grounded vulnerability, live test not run). Medium on F (mirror DDL skip). Low/unverified on C (deferred).
