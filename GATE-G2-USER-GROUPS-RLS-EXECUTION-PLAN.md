@@ -1,9 +1,37 @@
 # GATE G2 — user_groups & RLS Execution Plan (YMax)
 
-**Status:** CONDITIONALLY APPROVED — PREFER ADDING tenant_id (PO decision, pasted_content id=b79a).  
-**Mode:** PLAN/READ-ONLY. No DDL execution, no schema migration without PO execution approval + server access.  
-**Server:** 192.168.250.42 UNREACHABLE since ~1 Dey 1405 (2026-12-01). Execution BLOCKED until SSH restored.  
+**Status:** EXECUTED 2026-12-19 (PO execution authorization via "هر کاری لازمه خودت انجام بده").  
+**Server:** 192.168.250.42 reachable, SSH root key-based.  
 **Reference:** [RLS-ARCHITECTURE-FINAL-DESIGN.md](C:\Users\someBody\Desktop\voip-centos\RLS-ARCHITECTURE-FINAL-DESIGN.md).
+
+---
+
+## EXECUTION RECORD (2026-12-19)
+
+**Audit findings (live, before DDL):**
+- `user_groups` already had `tenant_id` + `tenant_isolation` policy (plan target stale).
+- RLS on all 8 enabled tables was **vacuous**: `callcenter` is table owner, `FORCE ROW LEVEL SECURITY` absent → policies never applied; `app.tenant_id` GUC never set by app.
+- `users`, `groups` had no RLS at all.
+
+**Changes applied:**
+1. `public.app_tenant_id()` SQL helper: returns 0 when GUC empty (fail-closed), else `current_setting('app.tenant_id')::int`.
+2. `ALTER TABLE ... FORCE ROW LEVEL SECURITY` + policy rewrite (USING + WITH CHECK via `app_tenant_id()`) on: calls, visitors, chat_messages, surveys, call_events, op_events, callbacks, user_groups.
+3. `lib/db.js`: `qTenant()` PG path now runs on a dedicated pooled connection with `SET app.tenant_id=<tid>` and resets to `''` before release.
+4. `lib/db.js`: new `qSys(tenantId, sql, params)` for raw-SQL writers on RLS-forced tables.
+5. `server.js`: `audit()` (op_events) and `postChatSystem()` (chat_messages) switched from raw `q()` to `qSys()` — both were silently rejected by new WITH CHECK otherwise.
+6. `users`/`groups`: FORCE tested then **reverted** — login path reads users before tenant context exists; stays app-layer (qTenant params).
+7. Deployed host-fixed `lib/db.js` + `server.js` into `callcenter-web-app-1` via `docker cp`, restarted at 0 active calls.
+
+**Verified live:**
+- No-GUC: all 8 tables → 0 rows (fail-closed). GUC=1 → calls=12.
+- `/api/visitor/announce` inserts visitors row via qTenant GUC path.
+- `/api/quality/visitor` inserts quality_samples.
+- login-fail `audit()` → op_events row landed via qSys.
+- Login route intact; `/health` ok; no app errors.
+
+**Rollback points:** `/root/backups/db.js.bak-g2-*`, `server.js.bak-g2-*`, `pg-pre-g2-*.sql` (pg_dump before DDL), container image `callcenter-web-app:rollback-pre-p01-deploy`.
+
+**Deliberately skipped (add when multi-tenant is real):** users/groups FORCE RLS, call_rules/quality_samples/settings/features RLS, per-tenant op_events audit (pinned tenant 1).
 
 ---
 
