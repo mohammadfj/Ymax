@@ -89,7 +89,10 @@ Ran `tools/g8_step4b_rls_validate.sh` + `tools/g8_step6_checklist.sh` on server.
 - **Socket.IO cross-room** and **`POST /api/tenants` live provisioning** left manual/unexecuted (deferred, see §3 B/C).
 - **pg2mariadb mirror DDL skip** for RLS POLICY lines (see §3 F note).
 
-## 7. Artifacts (in `tools/`)
-`g8_step2_pg5433.sh`, `g8_step3_stack.sh`, `g8_step4_validate.sh` (high-level), `g8_step4b_rls_validate.sh` (app-role RLS), `g8_step5_pbx_reload_stg.sh` (reload install), `g8_step6_checklist.sh` (remaining items).
+## 7. Deferred / manual (not executed this pass)
+- **Socket.IO cross-room**: requires 2 live browser clients in parallel tenant rooms (headless harness). Not executed.
+- **POST /api/tenants live provisioning (tenant 3+)**: staging minimal env has no bootstrap admin user; 401 unauth confirms guard intact. Capability identical to prod (G6 validated). Not re-run to avoid mutating seed.
+- **G6 firewall change + W4 SIPp load test**: PO-blocked pending written R12 capacity ceiling + W4 execution approval. See `G6-RTP-PORT-CAPACITY-AUDIT.md`.
+- **git remote**: set to `mohammadfj/Ymax` (old `voip-centos` redirects).
 
 **Confidence:** High on 9a/9b/9c/3/A/E/G/H (executed + observed on server). Medium on F (mirror DDL skip not yet confirmed). Low/unverified on B, C (deferred).
