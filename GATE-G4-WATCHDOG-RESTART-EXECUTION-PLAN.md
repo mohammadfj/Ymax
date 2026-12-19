@@ -1,9 +1,21 @@
 # GATE G4 — Watchdog Container Restart Execution Plan (YMax)
 
-**Status:** NOT APPROVED FOR EXECUTION — safe restart & watchdog verification procedure only (PO decision, pasted_content id=b79a).  
-**Mode:** PLAN/READ-ONLY. No container restart, no cron/script change, no production write without PO execution approval + server access.  
-**Server:** 192.168.250.42 UNREACHABLE since ~1 Dey 1405 (2026-12-01). Execution BLOCKED until SSH restored.  
+**Status:** PARTIALLY EXECUTED 2026-12-19 (PO execution authorization via "هر کاری لازمه خودت انجام بده").  
+**Server:** 192.168.250.42 reachable.  
 **Reference:** [WATCHDOG-SAFE-EXECUTION-DESIGN.md](C:\Users\someBody\Desktop\voip-centos\WATCHDOG-SAFE-EXECUTION-DESIGN.md).
+
+---
+
+## EXECUTION RECORD (2026-12-19)
+
+**Audit:** `pbx_reload.sh` already 0-calls gated. Gap: app-watchdog cron restarted app on health failure **without** call gate.
+
+**Applied:**
+1. `/root/cc-app-watchdog.sh` — health check → active-calls gate (`core show channels concise`) → restart only at 0 calls → post-restart health verify. Structured log `/var/log/cc-cron-watchdog.log` (`ts, job, result, active_calls, dur_s, exit`).
+2. Crontab: `*/5` inline one-liner replaced with script call. Backup: `/tmp/crontab.bak-<ts>`.
+3. Dry-run: `result=healthy exit=0` logged.
+
+**Deliberately skipped (add when needed):** PBX-reload stuck-flag alert, structured logging for the other 5 cron jobs, alert delivery sink (syslog/webhook — PO decision U-21 still open).
 
 ---
 
