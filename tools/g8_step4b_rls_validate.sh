@@ -16,12 +16,31 @@ $PSQL -c "SET app.tenant_id='2'; SELECT 't2_calls', count(*) FROM public.calls;"
 echo "== [3] cross-tenant INSERT rejected (GUC=2, attempt tenant_id=1 row) =="
 $PSQL <<'SQL' 2>&1
 SET app.tenant_id='2';
-DO $$ BEGIN
+DO $$ DECLARE rows_ins int; BEGIN
   BEGIN
     INSERT INTO public.calls (tenant_id, unique_id, direction, status) VALUES (1, 'xtest', 'inbound', 'done');
-    RAISE NOTICE 'CROSS-TENANT INSERT ALLOWED (BAD)';
+    GET DIAGNOSTICS rows_ins = ROW_COUNT;
+    IF rows_ins > 0 THEN
+      RAISE NOTICE 'CROSS-TENANT INSERT ALLOWED (BAD, rows=%)', rows_ins;
+    ELSE
+      RAISE NOTICE 'cross-tenant INSERT filtered (0 rows, WITH CHECK policy applied)';
+    END IF;
   EXCEPTION WHEN OTHERS THEN
-    RAISE NOTICE 'cross-tenant INSERT rejected: %', SQLERRM;
+    RAISE NOTICE 'cross-tenant INSERT rejected with error: %', SQLERRM;
   END;
 END $$;
 SQL
+
+echo "== [3b] cross-tenant UPDATE probe (GUC=2, UPDATE tenant_id=1 row) =="
+$PSQL <<'SQL' 2>&1
+SET app.tenant_id='2';
+DO $$ DECLARE rows_up int; BEGIN
+  UPDATE public.calls SET notes='xtest-upd' WHERE tenant_id=1;
+  GET DIAGNOSTICS rows_up = ROW_COUNT;
+  RAISE NOTICE 'cross-tenant UPDATE affected rows = % (expect 0 under RLS filter)', rows_up;
+END $$;
+SQL
+
+echo "== [3c] verify RLS filter on UPDATE: app role sees tenant-1 rows? =="
+$PSQL -c "SET app.tenant_id='2'; SELECT 't1_visible_under_guc2', count(*) FROM public.calls WHERE tenant_id=1;"
+$PSQL -c "SET app.tenant_id='1'; SELECT 't1_visible_under_guc1', count(*) FROM public.calls WHERE tenant_id=1;"

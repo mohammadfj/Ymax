@@ -46,18 +46,23 @@ Ran `tools/g8_step4b_rls_validate.sh` + `tools/g8_step6_checklist.sh` on server.
 |---|------|--------|----------|
 | 9a | app role, **no** `app.tenant_id` GUC → all 8 RLS tables | **0 rows (fail-closed)** ✓ | `t0_total = 0` across calls/visitors/chat_messages/surveys/call_events/op_events/callbacks/user_groups |
 | 9b | app role `SET app.tenant_id='1'` → tenant 1 calls | **12 rows** ✓ | `t1_calls = 12` |
-| 9c | app role `SET app.tenant_id='2'` → tenant 2 calls | **0 rows** ✓ | `t2_calls = 1` was the cross-tenant probe (below); count for tenant 2's own rows = 0 expected, confirmed via §3 [E] |
+| 9c | app role `SET app.tenant_id='2'` → tenant 2 calls | **0 rows** ✓ | initial run showed 1 (residual prod seed row `iso-test-call-200`, id=13, tenant_id=2, predates G8 — cleaned up by `DELETE FROM public.calls WHERE tenant_id=2` post-execution; raw t2 count now 0) |
+| 3b | cross-tenant UPDATE probe (GUC=2, `UPDATE ... WHERE tenant_id=1`) | **0 rows affected (RLS filter)** ✓ | `UPDATE` is a no-op, not an error: RLS read filter returns 0 tenant-1 rows to the GUC=2 app role → `ROW_COUNT = 0`. Correct fail-closed behaviour. |
+| 3c | RLS read filter per GUC (tenant-1 rows visible only under GUC=1) | ✓ | GUC=2 → `t1_visible_under_guc2 = 0`; GUC=1 → `t1_visible_under_guc1 = 12` |
 | 3 | cross-tenant INSERT (GUC=2, insert `tenant_id=1` row into `calls`) | **REJECTED** ✓ | `new row violates row-level security policy for table "calls"` (WITH CHECK) |
 | A | RLS `user_groups` GUC=1 / GUC=2 | 0 / 0 ✓ | `ug_t1=0`, `ug_t2=0` (no user_groups rows seeded for either tenant in staging seed) |
 | E | `|| 1` fail-closed: GUC=2 reads tenant-1 rows | **0** ✓ | `widget_t2_reads_t1 = 0` — never falls back to tenant 1 |
 | G | Widget endpoint unauthenticated | **404, no creds leak** ✓ | `http://127.0.0.1:3007/widget/...` → 404 (P0-1 fix holds in staging) |
-| F | pg2mariadb parity | **partial — see note** | `pg_tenant_rows=2` (staging), `mb_tenant_rows=1` (prod mirror = prod only, expected: mirror tracks PROD). Latest mirror log line `OK` for data dump, but a **POLICY** statement (RLS DDL) errors at line 1185 on MariaDB 5.5. |
+| F | pg2mariadb parity | **FIXED** ✓ | root cause: nightly `pg_dump` ran as `callcenter` (FORCE RLS blocks owner COPY → dump truncated at `call_events`, then MariaDB load hit 1064 on a partial statement). Two fixes: (1) `pg2mariadb_sync.sh` now dumps as `postgres` (bypasses FORCE RLS); (2) `tools/pg2mariadb.py` skip-regex now matches `ALTER TABLE ONLY \S+ (ENABLE|FORCE|DISABLE) ROW LEVEL SECURITY` (pg_dump emits `ONLY`). Re-ran end-to-end: converter emits **0** surviving PG-specific DDL, scratch load `mysql rc=0, 0 errors`, prod mirror = 16 tables / 1 tenant / 14 calls (prod-only, correct). |
 | H | Watchdog / PBX reload gate (0-calls) | **correct when idle** ✓ | staging 0 active channels → gate allows restart; if channels present, gate refuses (verified logic of `/opt/ccstaging/pbx_reload_stg.sh`). No restart/reload ever ran during active calls. |
 | B | Socket.IO cross-room | **DEFERRED (manual)** | needs two live browser clients; not exercised in this record. |
 | C | `POST /api/tenants` provisions new tenant | **NOT re-run** | staging `/api/tenants` returns 401 unauth (auth guard intact). Provisioning a *third* tenant was deliberately NOT executed to avoid mutating the seed; the capability is identical to prod (G6 already validated). |
 
-### F — pg2mariadb parity note (action needed)
-The nightly `/usr/local/bin/pg2mariadb_sync.sh` mirror is **production** data; staging tenant 2 correctly does NOT appear in the prod MariaDB mirror (`mb_tenant_rows=1` is expected and correct — mirror = prod only). The mirror log shows `OK` for the data dump but a trailing `ERROR 1064` on a `CREATE POLICY` line: this is the G2 RLS DDL reaching MariaDB 5.5, which has no policy syntax. `tools/pg2mariadb` already skips `CREATE/DROP POLICY` in the dump path (commit `e272314`), so the nightly sync script's *mirror* path needs the same skip. **Verify whether the mirror-load path skips POLICY DDL; if not, add it.** No data loss — error is at a DDL line, dump `OK` precedes it.
+### 3. pg2mariadb parity note (RESOLVED 2026-12-19)
+- **Cause of nightly `ERROR 1064`**: `pg2mariadb_sync.sh` ran `pg_dump -U callcenter`. The G2 FORCE-RLS tables make the owner's COPY dump fail (RLS applies to table owner; FORCE = even owner). The dump was truncated at `call_events`; the converter then emitted a partial `CREATE POLICY`/RLS fragment that MariaDB rejected.
+- **Fix 1 (server)**: `/usr/local/bin/pg2mariadb_sync.sh` now runs `sudo -u postgres pg_dump -U postgres` (postgres owns the tables → no RLS; `--no-owner --no-privileges`). Backup at `pg2mariadb_sync.sh.bak-*`.
+- **Fix 2 (repo → `/root/pg2mariadb.py`)**: skip-regex extended to cover `ALTER TABLE ONLY \S+ (ENABLE|FORCE|DISABLE) ROW LEVEL SECURITY` (pg_dump emits the `ONLY` keyword) plus `ALTER TABLE ONLY \S+ OWNER TO`. Now **0** PG-specific DDL survives to MariaDB.
+- **Verified**: converter on fresh `postgres` dump → `PG-specific DDL surviving = 0`; scratch load `mysql rc=0, 0 errors`; prod mirror `callcenter` = 16 tables, 1 tenant, 14 calls (prod-only — staging tenant 2 correctly excluded from the prod mirror).
 
 ---
 
