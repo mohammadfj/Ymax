@@ -1,14 +1,9 @@
 #!/usr/bin/env bash
-# g8: cross-tenant socket.io isolation check (read-only, no live browsers needed)
-#
-# [A] A plain socket.io client JOINs the admin/operator/tenant rooms and
-#     reports its socket.rooms after join (socket.rooms is the authoritative
-#     signal that a cross-tenant join is permitted).
-# [B] Server-side audit: every io.to(...) target in server.js. If the server
-#     never emits into "admin:t*" / "operators:t*" rooms, then even a
-#     malicious cross-tenant join would receive no tenant-1 data.
-#
-# Exit 0 = both checks pass; exit 1 = cross-tenant leak is live.
+# g8: socket.io cross-tenant check — SUPERSEDED by static review 2026-12-20 (record §7-B).
+# Original premise (client-controlled socket.join) was WRONG: the socket hub in
+# runtime.js has an io.use JWT guard + server-side-only room join (socket.io v4 has
+# no client join). Kept only as an optional live probe; needs socket.io-client
+# installed with registry access.
 set -uo pipefail
 
 SSH='ssh -o BatchMode=yes root@192.168.250.42'

@@ -55,7 +55,7 @@ Ran `tools/g8_step4b_rls_validate.sh` + `tools/g8_step6_checklist.sh` on server.
 | G | Widget endpoint unauthenticated | **404, no creds leak** ✓ | `http://127.0.0.1:3007/widget/...` → 404 (P0-1 fix holds in staging) |
 | F | pg2mariadb parity | **FIXED** ✓ | root cause: nightly `pg_dump` ran as `callcenter` (FORCE RLS blocks owner COPY → dump truncated at `call_events`, then MariaDB load hit 1064 on a partial statement). Two fixes: (1) `pg2mariadb_sync.sh` now dumps as `postgres` (bypasses FORCE RLS); (2) `tools/pg2mariadb.py` skip-regex now matches `ALTER TABLE ONLY \S+ (ENABLE|FORCE|DISABLE) ROW LEVEL SECURITY` (pg_dump emits `ONLY`). Re-ran end-to-end: converter emits **0** surviving PG-specific DDL, scratch load `mysql rc=0, 0 errors`, prod mirror = 16 tables / 1 tenant / 14 calls (prod-only, correct). |
 | H | Watchdog / PBX reload gate (0-calls) | **correct when idle** ✓ | staging 0 active channels → gate allows restart; if channels present, gate refuses (verified logic of `/opt/ccstaging/pbx_reload_stg.sh`). No restart/reload ever ran during active calls. |
-| B | Socket.IO cross-tenant room isolation | **VULNERABILITY FOUND (high confidence, code-grounded)** | server.js has **no `io.use` auth guard and no join guard** — `socket.join()` is client-controlled. Server emits into `admin:t<tid>` / `operators:t<tid>` rooms (lines 360/388 `call:transferred`, 530/549 `callback:new`/`callback:update`, 610 `quality:alert`, 795 `queue:members-refresh`). A tenant-2 browser socket that joins `admin:t1`/`operators:t1` will receive tenant-1 live call/callback/quality events. **Leak path is open.** Not exercised live (needs 2 browser clients) but the code path is confirmed. Fix: add an `io.use` middleware that authenticates the socket (verify JWT/session) and either (a) binds the socket's `tenant_id` server-side + auto-joins its own rooms only, or (b) filters any `join` request to rooms matching the authenticated tenant. See §3-B. |
+| B | Socket.IO cross-tenant room isolation | **PASS ✓ (CORRECTED 2026-12-20 — earlier "vulnerability" claim was a FALSE POSITIVE)** | The socket hub lives in **`runtime.js`**, NOT `server.js`. `runtime.js:323` has the P0-4 `io.use` JWT guard: `jwt.verify(handshake.auth.token)` → no valid token = socket refused. On connect, the **server** auto-joins the socket only into its own tenant's rooms (`tenant:<tid>`, `admin:t<tid>` if admin, `operators:t<tid>`, `op:<tid>:<ext>`). socket.io v4 rooms are server-managed — the client has **no room-join capability**, so cross-tenant self-join is impossible. Chat joins are additionally gated by `mayUseChat` + `fullChan` (forces the `t<own-tid>:` prefix). All `io.to(…)` emits in `runtime.js`/`server.js` are per-tenant-scoped (via `adminRoom(tid)`/`opsRoom(tid)`/`opChan(tid,ext)`/`tenantIds()` loops); no unguarded global `io.emit`. See §7-B. |
 | C | `POST /api/tenants` provisions new tenant | **NOT re-run** | staging `/api/tenants` returns 401 unauth (auth guard intact). Provisioning a *third* tenant was deliberately NOT executed to avoid mutating the seed; the capability is identical to prod (G6 already validated). |
 
 ### 3. pg2mariadb parity note (RESOLVED 2026-12-19)
@@ -86,7 +86,8 @@ Ran `tools/g8_step4b_rls_validate.sh` + `tools/g8_step6_checklist.sh` on server.
 
 ## 6. Known limitations / not-done
 - **No second host:** staging runs on the prod host (no KVM/second-VM available). Network isolation is by port/DB-instance/compose-project, not by VLAN. Acceptable per design; true network-level segregation remains the upgrade path.
-- **Socket.IO cross-room** and **`POST /api/tenants` live provisioning** left manual/unexecuted (deferred, see §3 B/C).
+- **Socket.IO cross-room**: RESOLVED by static review 2026-12-20 — P0-4 `io.use` JWT guard + server-side-only room join (socket.io v4) confirmed in `runtime.js`; see §7-B. Live 2-client run no longer required for the gate.
+- **`POST /api/tenants` live provisioning** left manual/unexecuted (deferred, see §3 C).
 - **pg2mariadb mirror DDL skip** for RLS POLICY lines (see §3 F note).
 
 ## 7. Deferred / manual (not executed this pass)
@@ -94,22 +95,15 @@ Ran `tools/g8_step4b_rls_validate.sh` + `tools/g8_step6_checklist.sh` on server.
 - **G6 firewall change + W4 SIPp load test**: PO-blocked pending written R12 capacity ceiling + W4 execution approval. See `G6-RTP-PORT-CAPACITY-AUDIT.md`.
 - **git remote**: set to `mohammadfj/Ymax` (old `voip-centos` redirects).
 
-### 7-B. Socket.IO cross-tenant isolation — vulnerability (code-grounded)
-- **No `io.use` auth middleware** in `server.js` (grep: only `require("./middleware/tenantResolver")` + feature-gate middleware — no socket middleware).
-- **No join guard**: `socket.join()` is entirely client-driven.
-- **Server emits into admin/operators rooms scoped by `req.user.tenant_id`** (from the HTTP request that triggered the emit, NOT from the socket's own identity):
-  - `io.to("admin:t"+tid).to("operators:t"+tid).emit("call:transferred", …)` (L360, L388)
-  - `io.to("admin:t"+tid).to("operators:t"+tid).emit("callback:new" / "callback:update", …)` (L530, L549)
-  - `io.to("admin:t"+tid).emit("quality:alert", …)` (L610)
-  - `io.to("tenant:"+tid).emit("queue:members-refresh", …)` (L795)
-- **Attack / leak path**: any browser that can open a socket to `:3007` (no auth on the socket itself) can `socket.join("admin:t1")` / `socket.join("operators:t1")` and start receiving tenant-1 live call-transfer, callback, quality, and queue events. Tenant-2 operators would see tenant-1 data in their admin/operator dashboards if they joined the wrong rooms.
-- **Live proof not run**: needs 2 simultaneous browser clients in parallel rooms (headless harness not set up in staging container; `socket.io-client` not installed and no network from container to npm registry). **The code path is confirmed** — the vulnerability exists whether or not a live test runs.
-- **Fix (out of scope for G8 record, needs dev pass):**
-  1. Add `io.use(middleware)` that validates the socket's auth (e.g. JWT in handshake `auth` field or session) and sets `socket.data.tenant_id` + `socket.data.role` from the verified token.
-  2. On `"join"` requests (or via server-side auto-join on connect), **only allow joining rooms matching `socket.data.tenant_id`** — reject `admin:t<other-tenant>` / `operators:t<other-tenant>` / `tenant:<other-tenant>`.
-  3. Replace client-driven `socket.join()` in admin/operator HTML with server-side join at connect time (server joins the authenticated socket into its own tenant's rooms; client cannot join other tenants).
-  - **Do NOT** just "trust the client to join the right room" — the client is untrusted.
-- **Severity: HIGH** for multi-tenant SaaS (cross-tenant data leak of live call/callback/quality/queue state).
-- **Affected files:** `server.js` (add `io.use` + join filter), `public/admin/index.html` + `public/operator/index.html` (remove client-side `socket.join()` if present; rely on server-side join), staging + prod both affected.
+### 7-B. Socket.IO cross-tenant isolation — PASS (corrected 2026-12-20)
+**Earlier entry claimed a HIGH vulnerability — that was WRONG (false positive).** I had grepped only `server.js`; the socket hub is in `runtime.js`. Full review of both files (md5-verified identical to prod image) shows the P0-4 gate is implemented and correct:
 
-**Confidence:** High on 9a/9b/9c/3/A/E/G/H (executed + observed on server). High on B (code-grounded vulnerability, live test not run). Medium on F (mirror DDL skip). Low/unverified on C (deferred).
+- **Auth guard**: `runtime.js:323` — `io.use((socket, next) => jwt.verify(handshake.auth.token, CFG.jwt))`; any missing/invalid token → `next(new Error("unauthorized"))` → socket refused. The `token` comes from `auth.token` on the WebSocket handshake (client: `panel-common.js:135` `io({ auth: { token: T } })`, T = `cc_token` from localStorage, set by `/api/auth/login`).
+- **Server-side room join only** (`io.on("connection")`, runtime.js): socket is auto-joined to `tenant:<own-tid>`, `admin:t<own-tid>` (admin role only), `operators:t<own-tid>`, `op:t<own-tid>:<own-ext>`. socket.io v4 has **no client-side room join** — rooms are server-managed, so a tenant-2 socket *cannot* join `admin:t1` regardless of what it asks for.
+- **Chat channel guard**: `chat:join` → `mayUseChat(base)` (only `team` or `dm:<a>-<b>` where own ext is a party) AND `fullChan(base)` forces prefix `t<own-tid>:`. DM peer must exist in the caller's tenant (P0-4 fix in `/api/chat/history` too).
+- **All emits are tenant-scoped**: `io.to(adminRoom(tid))` / `io.to(opsRoom(tid))` / `io.to(opChan(tid,ext))` with tid resolved server-side from the call's own tenant (`tenantOfUid`, `c.tenant_id`), never from socket input. `broadcastQueue`/`pushMembers`/`broadcastPresence` loop `tenantIds()` and filter rows per tenant. **No global `io.emit` exists** (grep confirmed).
+- **`server.js` emits (L360/388/530/549/610/795)** use `req.user.tenant_id` from the authenticated HTTP JWT — scoped, not the socket's input.
+- **Confidence: High** (code read in full, md5-verified against prod image; static analysis, no live 2-client run — but the protocol-level guarantee (no client join in v4 + JWT middleware) does not require one).
+- Residual note (non-blocking, by design): queue counters in `queue:status` are broadcast per-tenant but the queue (`support`) is shared PBX-wide in V1 — the *member list* is filtered per tenant; queue waiting-counters are not tenant-split. Documented in runtime.js header comment. This is a known V1 limitation, not a leak of another tenant's calls.
+
+**Confidence:** High on 9a/9b/9c/3/A/E/G/H (executed + observed on server). High on B (static review of `server.js` + `runtime.js`, md5-verified; guard is P0-4, protocol-level). Medium on F (mirror DDL skip). Low/unverified on C (deferred).
