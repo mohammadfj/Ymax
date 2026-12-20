@@ -90,6 +90,9 @@ Ran `tools/g8_step4b_rls_validate.sh` + `tools/g8_step6_checklist.sh` on server.
 - **`POST /api/tenants` live provisioning** left manual/unexecuted (deferred, see §3 C).
 - **pg2mariadb mirror DDL skip** for RLS POLICY lines (see §3 F note).
 
+### 6-A. Staging PG5433 autostart (FIXED 2026-12-20)
+Host reboot was found with the staging PG16 cluster (`pgsql16-stg`, port 5433) **down** (it had no init integration — started ad-hoc via `pg_ctl` in G8 step 2), so the staging app crash-looped on `ECONNREFUSED 127.0.0.1:5433`. Fixed: created `/etc/systemd/system/pgsql16-stg.service` (Type=forking, runs `pg_ctl -D /usr/local/pgsql16-stg/data -o "-p 5433 -c listen_addresses=127.0.0.1"`, `Restart=on-failure`) and `systemctl enable --now pgsql16-stg`. Verified: `active`, port 5433 listening, app healthy, `tenants=2 / calls=13` intact. Survives future reboots.
+
 ## 7. Deferred / manual (not executed this pass)
 - **POST /api/tenants live provisioning (tenant 3+)**: staging minimal env has no bootstrap admin user; 401 unauth confirms guard intact. Capability identical to prod (G6 validated). Not re-run to avoid mutating seed.
 - **G6 firewall change + W4 SIPp load test**: PO-blocked pending written R12 capacity ceiling + W4 execution approval. See `G6-RTP-PORT-CAPACITY-AUDIT.md`.
