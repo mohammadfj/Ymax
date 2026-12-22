@@ -14,7 +14,11 @@ Labels: OBSERVED / DOCUMENTED / INFERRED / UNKNOWN / CONFLICTING.
   HINT:  To disable the policy for the table's owner, use ALTER TABLE NO FORCE ROW LEVEL SECURITY.
   ```
 - Result: dump is **partial** (schema for 15 tables + ONLY `COPY public.call_events` — 23,553 bytes).
-  The 4:45 prune `find -size -10k -delete` **silently deletes it**.
+  CORRECTION (2026-12-22 re-verification): the 4:45 prune `find -size -10k -delete` deletes files
+  **under 10,240 B**; the 23,553 B partial is **retained**, not deleted. Worse failure mode than first
+  reported: a near-current partial masquerades as a good backup and survives pruning.
+- OBSERVED 2026-12-22: host rebooted 08:06 (uptime 2 min at check); no `auto-db-2026-12-22.sql` and no
+  03:30 CROND entry for Dec 22 (host down at that time) → last complete dump still 2026-12-19.
 - OBSERVED: `/root/backups/auto-db-2026-12-19.sql` = 57,401 B (full, pre-G2-era, 1,580 lines with all data).
   `/root/backups/auto-db-2026-12-21.sql` = 23,553 B, 0 data rows.
 - **Conclusion: the nightly prod backup has been broken/undetectable since G2 executed (2026-12-19).**

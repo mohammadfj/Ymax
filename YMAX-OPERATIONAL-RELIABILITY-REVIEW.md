@@ -3,8 +3,8 @@ Date 2026-12-21. All crontab/watchdog/backup facts OBSERVED via `crontab -l`, `l
 
 ## 1. PostgreSQL auto-backup (prod 5432)
 - Cron 3:30: `pg_dump -h 127.0.0.1 -U callcenter -d callcenter > /root/backups/auto-db-$(date +\%F).sql 2>/dev/null` (exact crontab line, OBSERVED).
-- **BROKEN since G2 (2026-12-19):** FORCE RLS blocks owner-dump ⇒ rc=1, partial 23,553 B file; `2>/dev/null` hides the error. Prune 4:45 (`-size -10k -delete`) then removes it.
-- Last **complete** auto-dump: `auto-db-2026-12-19.sql` (57,401 B). Current state: **no usable full prod backup for 2 days and counting** (OBSERVED).
+- **BROKEN since G2 (2026-12-19):** FORCE RLS blocks owner-dump ⇒ rc=1, partial 23,553 B file; `2>/dev/null` hides the error. Prune 4:45 (`-size -10k -delete`) does NOT remove it (10k threshold ≈ 10,240 B < 23,553 B) — CORRECTED 2026-12-22. The partial **survives** and masquerades as a current backup.
+- Last **complete** auto-dump: `auto-db-2026-12-19.sql` (57,401 B). OBSERVED 2026-12-22: Dec 21 partial retained; host rebooted Dec 22 08:06 so no Dec 22 run → **no usable full prod backup for 3 days and counting**.
 - Retention: 14 days (`-mtime +14 -delete`), only on files ≥10k.
 - **Restore verification: none on record.** No pg_restore test in any doc (OBSERVED absence in DATABASE-RECOVERY-READINESS.md, pre-G2).
 - Fix (PO approval): switch to `-U postgres` + remove `2>/dev/null` + log rc. See RLS-FINAL-VERIFICATION §6.

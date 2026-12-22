@@ -62,7 +62,7 @@ INSERT/UPDATE/DELETE negative tests: policy is `cmd=*` (covers all four) ⇒ pro
 |---|---|
 | `pg_dump -U callcenter` | **rc=1**, fails on `COPY public.call_events` ("query would be affected by row-level security policy"). Output partial: 15 CREATE TABLE + 1 COPY block, 23,553 B |
 | `/root/backups/auto-db-2026-12-19.sql` | 57,401 B, complete (1,580 lines, all COPY data) — last good dump, pre-G2-era |
-| `/root/backups/auto-db-2026-12-21.sql` | 23,553 B partial; prune cron `find -size -10k -delete` deletes it → **prod has no usable full auto-backup since 2026-12-19** |
+| `/root/backups/auto-db-2026-12-21.sql` | 23,553 B **partial** but **survives** the 4:45 prune (prune deletes only files <10,240 B; 23,553 B > that ⇒ retained) → a partial that masquerades as a current backup; **prod has no usable full auto-backup since 2026-12-19**. Corrected 2026-12-22: earlier text wrongly said prune deletes it |
 | `pg_dump -U postgres` | superuser bypasses RLS ⇒ complete dump (OBSERVED earlier; used by mirror cron 2:00 with `--clean` rewrite) |
 | Restore verification | **NONE on record** (OBSERVED absence). DATABASE-RECOVERY-READINESS.md predates G2 |
 
