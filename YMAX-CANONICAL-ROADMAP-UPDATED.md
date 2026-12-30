@@ -3,7 +3,7 @@ Supersedes `CANONICAL-YMAX-ROADMAP.md` (2026-11-28) for status tracking. Histori
 States separated: **Doc** (design/plan written) / **Staging** (executed on staging) / **Prod** (executed on production).
 
 ## 0. New top-level blocker (2026-12-21, this audit)
-- **OP-0 (BLOCKING): prod nightly backup broken** — `pg_dump -U callcenter` fails under FORCE RLS (PG16 owner-not-exempt-when-forced). Last full dump 2026-12-19. Silent (cron swallows stderr). Partials (23KB) SURVIVE the prune (>10k threshold) ⇒ they masquerade as current backups — worse than first reported (corrected 2026-12-22). Re-verified 2026-12-22: still rc=1, no Dec 22 dump (host rebooted 08:06). See `POSTGRESQL-RLS-FINAL-VERIFICATION.md` §5-6. **Requires PO approval (prod change).**
+- **OP-0 (BLOCKING): prod nightly backup broken** — `pg_dump -U callcenter` fails under FORCE RLS (PG16 owner-not-exempt-when-forced). Last full dump 2026-12-19. Silent (cron swallows stderr). Partials (23KB) SURVIVE the prune (>10k threshold) ⇒ they masquerade as current backups — worse than first reported (corrected 2026-12-22). Re-verified 2026-12-22: still rc=1, no Dec 22 dump (host rebooted 08:06). **Re-verified 2026-12-30: rc=1 persists, 4 identical 23,553 B partials (12-21/23/24), host was down 12-25..29.** Repository-level fix now implemented + tested: `tools/backup/cc_pg_backup.sh` (26/26 sandbox tests) + `OP-0-BACKUP-REMEDIATION-IMPLEMENTATION.md` + `OP-0-BACKUP-VALIDATION-REPORT.md`. **Staging validation + production deployment still pending PO approval.** See `POSTGRESQL-RLS-FINAL-VERIFICATION.md` §5-6.
 
 ## 1. Workstream status (corrected)
 
